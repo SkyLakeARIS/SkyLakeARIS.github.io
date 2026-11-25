@@ -162,6 +162,8 @@ Obsidian에서 이 프로젝트의 `content` 폴더를 Vault로 엽니다. Obsid
 - `draft`, 태그 등 머리말만 바꿀 때와 앱을 다시 열 때는 수정일을 갱신하지 않습니다. 빌드·배포도 수정일을 바꾸지 않습니다.
 - 글 제목 바로 아래에 작성일과 수정일을 작은 글씨로 표시합니다. 한국 시간으로 같은 날짜이면 작성일만 표시합니다.
 
+파일 탐색기도 홈페이지와 같은 `date` 기준으로 최신 생성 글부터 표시합니다. `Custom File Explorer sorting` 플러그인과 `content/sortspec.md` 규칙은 리포에 포함되어 있으므로, 노트북에서 저장소를 받은 뒤 Obsidian을 재시작하면 동일하게 적용됩니다. 새 파일은 머리말 생성 뒤 자동으로 정렬을 갱신합니다.
+
 수정일은 문서의 머리말에 저장되므로 다른 PC에서도 그대로 사용합니다. Obsidian을 닫은 상태에서 외부 편집기로 수정한다면 `updated`를 직접 기록할 수 있습니다. 기존 문서의 과거 수정일은 임의로 채우지 않고, 플러그인 적용 후 본문을 수정할 때부터 기록합니다.
 
     date: "2026-10-01T14:00:00+09:00"
@@ -169,7 +171,7 @@ Obsidian에서 이 프로젝트의 `content` 폴더를 Vault로 엽니다. Obsid
 
 플러그인 갱신 후에는 작성 작업을 마친 뒤 Obsidian을 재시작하거나 `Seobkim Writing Tools`를 다시 활성화합니다.
 
-처음 복제한 PC에서 Obsidian이 커뮤니티 플러그인 실행을 차단하면 Vault를 신뢰한 뒤 `설정 → 커뮤니티 플러그인`에서 `Seobkim Writing Tools`를 한 번 활성화합니다. 플러그인이 꺼져 있어도 개발 서버, `build`, `build:preview`, `format:content`는 머리말이 없는 문서를 보정합니다.
+처음 복제한 PC에서 Obsidian이 커뮤니티 플러그인 실행을 차단하면 Vault를 신뢰한 뒤 `설정 → 커뮤니티 플러그인`에서 `Seobkim Writing Tools`와 `Custom File Explorer sorting`을 활성화합니다. 플러그인이 꺼져 있어도 개발 서버, `build`, `build:preview`, `format:content`는 머리말이 없는 문서를 보정합니다.
 
 생성된 머리말의 값을 바꾸거나 초안을 표시하려면 직접 수정합니다.
 

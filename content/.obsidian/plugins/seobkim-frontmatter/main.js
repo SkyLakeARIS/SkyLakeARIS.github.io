@@ -322,9 +322,12 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
   async onload() {
     this.documentBodies = new Map();
     this.pendingUpdatedDates = new Map();
+    this.pendingSortRefresh = null;
     this.register(() => {
       for (const timer of this.pendingUpdatedDates.values()) window.clearTimeout(timer);
       this.pendingUpdatedDates.clear();
+      window.clearTimeout(this.pendingSortRefresh);
+      this.pendingSortRefresh = null;
       this.documentBodies.clear();
     });
     this.registerEditorExtension(codeHighlightExtension);
@@ -370,7 +373,9 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
     this.registerEvent(
       this.app.vault.on("create", file => {
         if (!(file instanceof TFile) || file.extension !== "md") return;
-        window.setTimeout(() => void this.addFrontmatter(file), 100);
+        window.setTimeout(() => {
+          void this.addFrontmatter(file).then(() => this.scheduleSortRefresh());
+        }, 100);
       })
     );
 
@@ -524,6 +529,15 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
       return makeFrontmatter(file, newline) + newline + newline + content;
     });
     this.documentBodies.set(file, markdownBody(formatted));
+  }
+
+  scheduleSortRefresh() {
+    window.clearTimeout(this.pendingSortRefresh);
+    this.pendingSortRefresh = window.setTimeout(() => {
+      this.pendingSortRefresh = null;
+      if (!this.app.plugins?.enabledPlugins?.has("custom-sort")) return;
+      this.app.commands.executeCommandById("custom-sort:enable-custom-sorting");
+    }, 500);
   }
 
   scheduleUpdatedDate(file) {
