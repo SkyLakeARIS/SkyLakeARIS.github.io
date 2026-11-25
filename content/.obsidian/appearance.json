@@ -4,5 +4,6 @@
   "monospaceFontFamily": "Consolas",
   "enabledCssSnippets": [
     "seobkim-highlights"
-  ]
+  ],
+  "showRibbon": true
 }
