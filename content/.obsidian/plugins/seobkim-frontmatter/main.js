@@ -19,6 +19,8 @@ const CODE_HIGHLIGHT_PATTERN = new RegExp(
   "hl-(" + HIGHLIGHT_IDS.join("|") + ")\\s*=\\s*\"([^\"]*)\"",
   "g"
 );
+const IMAGE_FILE_EXTENSION = /\.(?:avif|bmp|gif|jpe?g|png|svg|tiff?|webp)$/i;
+const ORPHAN_IMAGE_CLEANUP_DELAY = 1500;
 
 class HighlightPaletteModal extends FuzzySuggestModal {
   constructor(app, onChoose) {
@@ -195,6 +197,64 @@ function fencedCodeBlocks(lines) {
   return blocks;
 }
 
+function embeddedImageTargets(markdown) {
+  const source = String(markdown ?? "").replace(/\r\n?/g, "\n");
+  const lines = source.split("\n");
+  const lineOffsets = [];
+  let offset = 0;
+  for (const line of lines) {
+    lineOffsets.push(offset);
+    offset += line.length + 1;
+  }
+  const codeRanges = fencedCodeBlocks(lines).map(block => ({
+    from: lineOffsets[block.line] ?? source.length,
+    to: lineOffsets[block.endLine] ?? source.length
+  }));
+  for (let line = 0; line < lines.length; line += 1) {
+    if (/^(?: {4}|\t)/.test(lines[line])) {
+      codeRanges.push({
+        from: lineOffsets[line],
+        to: lineOffsets[line + 1] ?? source.length
+      });
+    }
+  }
+  for (const match of source.matchAll(/(`+)[^`\n]*\1/g)) {
+    codeRanges.push({ from: match.index, to: match.index + match[0].length });
+  }
+
+  const targets = new Set();
+  const addTarget = (rawTarget, index) => {
+    if (codeRanges.some(range => index >= range.from && index < range.to)) return;
+
+    let target = String(rawTarget ?? "").trim().replace(/^<|>$/g, "");
+    target = target.split("|", 1)[0].split(/[?#]/, 1)[0].trim();
+    try {
+      target = decodeURIComponent(target);
+    } catch {
+      // Keep the original path if it contains a literal percent sign.
+    }
+    target = target.replace(/\\/g, "/");
+    if (IMAGE_FILE_EXTENSION.test(target)) targets.add(target);
+  };
+
+  for (const match of source.matchAll(/!\[\[([^\]]+)\]\]/g)) {
+    addTarget(match[1], match.index);
+  }
+  for (const match of source.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\s*\)/g)) {
+    addTarget(match[1] || match[2], match.index);
+  }
+  for (const match of source.matchAll(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/gi)) {
+    addTarget(match[1] || match[2] || match[3], match.index);
+  }
+
+  return [...targets];
+}
+
+function removedImageTargets(previousBody, currentBody) {
+  const current = new Set(embeddedImageTargets(currentBody));
+  return embeddedImageTargets(previousBody).filter(target => !current.has(target));
+}
+
 function editorCodeDecorations(state) {
   const lines = [];
   for (let line = 1; line <= state.doc.lines; line += 1) {
@@ -322,10 +382,15 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
   async onload() {
     this.documentBodies = new Map();
     this.pendingUpdatedDates = new Map();
+    this.pendingOrphanImageCleanups = new Map();
     this.pendingSortRefresh = null;
     this.register(() => {
       for (const timer of this.pendingUpdatedDates.values()) window.clearTimeout(timer);
       this.pendingUpdatedDates.clear();
+      for (const pending of this.pendingOrphanImageCleanups.values()) {
+        window.clearTimeout(pending.timer);
+      }
+      this.pendingOrphanImageCleanups.clear();
       window.clearTimeout(this.pendingSortRefresh);
       this.pendingSortRefresh = null;
       this.documentBodies.clear();
@@ -390,6 +455,9 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
       this.app.vault.on("delete", file => {
         window.clearTimeout(this.pendingUpdatedDates.get(file));
         this.pendingUpdatedDates.delete(file);
+        const pending = this.pendingOrphanImageCleanups.get(file);
+        if (pending) window.clearTimeout(pending.timer);
+        this.pendingOrphanImageCleanups.delete(file);
         this.documentBodies.delete(file);
       })
     );
@@ -540,6 +608,99 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
     }, 500);
   }
 
+  scheduleOrphanImageCleanup(sourceFile, targets) {
+    if (!targets.length) return;
+
+    const pending = this.pendingOrphanImageCleanups.get(sourceFile) || {
+      timer: null,
+      targets: new Set()
+    };
+    for (const target of targets) pending.targets.add(target);
+    window.clearTimeout(pending.timer);
+    pending.timer = window.setTimeout(() => {
+      this.pendingOrphanImageCleanups.delete(sourceFile);
+      void this.cleanupOrphanImages(sourceFile, [...pending.targets]).catch(error => {
+        console.error("Seobkim Writing Tools: orphan image cleanup", error);
+        new Notice("사용하지 않는 첨부 이미지를 정리하지 못했습니다.");
+      });
+    }, ORPHAN_IMAGE_CLEANUP_DELAY);
+    this.pendingOrphanImageCleanups.set(sourceFile, pending);
+  }
+
+  async cleanupOrphanImages(sourceFile, targets) {
+    const currentSource = this.app.vault.getAbstractFileByPath(sourceFile.path);
+    if (!(currentSource instanceof TFile)) return;
+    const currentBody = markdownBody(await this.app.vault.cachedRead(currentSource));
+    const movedToTrash = [];
+    const failedToTrash = [];
+
+    for (const target of targets) {
+      const imageFile = this.app.metadataCache.getFirstLinkpathDest(target, currentSource.path);
+      if (!(imageFile instanceof TFile)) continue;
+      if (!imageFile.path.startsWith("_assets/") || !IMAGE_FILE_EXTENSION.test(imageFile.name)) continue;
+      if (await this.isImageReferenced(imageFile, currentSource, currentBody)) continue;
+
+      try {
+        const result = await this.app.fileManager.trashFile(imageFile);
+        if (result === false) {
+          failedToTrash.push(imageFile.name);
+          continue;
+        }
+        movedToTrash.push(imageFile.name);
+      } catch (error) {
+        console.error("Seobkim Writing Tools: move orphan image to trash", error);
+        failedToTrash.push(imageFile.name);
+      }
+    }
+
+    if (movedToTrash.length) {
+      new Notice(
+        "더 이상 사용하지 않는 이미지 " + movedToTrash.length + "개를 휴지통으로 이동했습니다."
+      );
+    }
+    if (failedToTrash.length) {
+      new Notice("사용하지 않는 이미지 " + failedToTrash.length + "개를 휴지통으로 옮기지 못했습니다.");
+    }
+  }
+
+  async isImageReferenced(imageFile, changedNote, changedBody) {
+    const notes = this.app.vault.getMarkdownFiles();
+    const structuredNotes = this.app.vault.getFiles()
+      .filter(file => file.extension === "canvas" || file.extension === "base");
+
+    for (const note of [...notes, ...structuredNotes]) {
+      let body;
+      try {
+        body = note.path === changedNote.path
+          ? changedBody
+          : await this.app.vault.cachedRead(note);
+      } catch {
+        // If a possible reference cannot be checked, keep the attachment.
+        return true;
+      }
+
+      // This conservative check also protects references written in custom HTML or canvas data.
+      let decodedBody = body;
+      try {
+        decodedBody = decodeURIComponent(body);
+      } catch {
+        // Keep the raw text when it contains an invalid encoded sequence.
+      }
+      if (
+        body.includes(imageFile.name) || body.includes(imageFile.path) ||
+        decodedBody.includes(imageFile.name) || decodedBody.includes(imageFile.path)
+      ) return true;
+
+      if (note.extension !== "md") continue;
+      for (const target of embeddedImageTargets(body)) {
+        const linkedFile = this.app.metadataCache.getFirstLinkpathDest(target, note.path);
+        if (linkedFile instanceof TFile && linkedFile.path === imageFile.path) return true;
+      }
+    }
+
+    return false;
+  }
+
   scheduleUpdatedDate(file) {
     window.clearTimeout(this.pendingUpdatedDates.get(file));
     const timer = window.setTimeout(() => {
@@ -561,6 +722,7 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
       return;
     }
     if (body === previousBody) return;
+    const removedTargets = removedImageTargets(previousBody, body);
 
     // Read the latest body again atomically so ongoing edits are preserved.
     const updated = await this.app.vault.process(file, latest => {
@@ -568,6 +730,7 @@ module.exports = class SeobkimWritingToolsPlugin extends Plugin {
       return withUpdatedDate(latest, koreanTimestamp());
     });
     this.documentBodies.set(file, markdownBody(updated));
+    this.scheduleOrphanImageCleanup(file, removedTargets);
   }
 
   async addMissingFrontmatter() {
